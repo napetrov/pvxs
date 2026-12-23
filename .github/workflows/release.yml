@@ -4,18 +4,18 @@ on: [push, pull_request, workflow_dispatch]
 
 permissions: {}
 
+env:
+  SETUP_PATH: .ci-local
+  SET: defaults
+  CMP: gcc
+  BCFG: default
+  BASE: "7.0"
+  _PVXS_ABORT_ON_CRIT: 1
+  PVXS_LOG: pvxs.*=WARN
+
 jobs:
   artifacts:
     runs-on: ubuntu-latest
-    env:
-      SETUP_PATH: .ci-local
-      SET: defaults
-      CMP: gcc
-      BCFG: default
-      BASE: "7.0"
-      _PVXS_ABORT_ON_CRIT: 1
-      PVXS_LOG: pvxs.*=WARN
-
     steps:
     - uses: actions/checkout@v6
       with:
