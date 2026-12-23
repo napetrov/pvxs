@@ -4,23 +4,21 @@ on: [push, pull_request, workflow_dispatch]
 
 permissions: {}
 
+env:
+  SETUP_PATH: .ci-local
+  SET: defaults
+  CMP: gcc
+  BCFG: default
+  BASE: "7.0"
+  _PVXS_ABORT_ON_CRIT: 1
+  PVXS_LOG: pvxs.*=WARN
+
 jobs:
   artifacts:
     runs-on: ubuntu-latest
-    env:
-      SETUP_PATH: .ci-local
-      SET: defaults
-      CMP: gcc
-      BCFG: default
-      BASE: "7.0"
-      _PVXS_ABORT_ON_CRIT: 1
-      PVXS_LOG: pvxs.*=WARN
-
     steps:
     - uses: actions/checkout@v6
-      with:
-        fetch-depth: "0"
-        submodules: true
+      with: {fetch-depth: 0, submodules: true}
     - name: "apt-get install"
       run: |
         sudo apt-get update
@@ -55,104 +53,77 @@ jobs:
 
   abicheck:
     runs-on: ubuntu-26.04
-    env:
-      SETUP_PATH: .ci-local
-      SET: defaults
-      CMP: gcc
-      BCFG: default
-      BASE: "7.0"
-      _PVXS_ABORT_ON_CRIT: 1
-      PVXS_LOG: pvxs.*=WARN
-
     steps:
     - uses: actions/checkout@v6
-      with:
-        submodules: true
-        fetch-depth: 0
-        fetch-tags: true
-
+      with: {fetch-depth: 0, submodules: true}
     - name: "apt-get install"
       run: |
         sudo apt-get update
-        sudo apt-get -y install libcrypt-dev libreadline-dev libevent-dev \
-         castxml
+        sudo apt-get -y install libcrypt-dev libreadline-dev libevent-dev castxml
 
     - uses: actions/setup-python@v6
       with:
         python-version: 3.13
 
-    - name: Install abicheck
-      run: |
-        pip install abicheck
-        abicheck --version
-
     - name: Prepare and compile dependencies
       run: python .ci/cue.py prepare
 
-    - name: Build main module
-      run: python .ci/cue.py build
-
-    - name: abicheck dump current
+    - name: Capture current and previous release ABIs
+      id: capture
       run: |
-        cp .ci-local/abicheck.yml /tmp/abicheck.yml
+        python -m pip install abicheck==0.10.0
+        cp .ci-local/abicheck.yml "$RUNNER_TEMP/abicheck.yml"
+        base="$HOME/.cache/base-7.0/include"
+        capture() {
+          python .ci/cue.py build
+          for lib in libpvxs libpvxsIoc; do
+            header=include/
+            if [[ $lib == libpvxsIoc ]]; then header=include/pvxs/iochooks.h; fi
+            abicheck dump lib/linux-*/"$lib".so.* --label "$(git describe --tags)" \
+              --config "$RUNNER_TEMP/abicheck.yml" -H "$header" -I include/ \
+              -I "$base" -I "$base/os/Linux" -I "$base/compiler/gcc" \
+              -o "$RUNNER_TEMP/$lib-$1.json"
+          done
+        }
 
-        abicheck dump \
-        --config /tmp/abicheck.yml \
-        lib/linux-*/libpvxs.so.* \
-        -I${HOME}/.cache/base-7.0/include \
-        -I${HOME}/.cache/base-7.0/include/os/Linux \
-        -I${HOME}/.cache/base-7.0/include/compiler/gcc \
-        -H include/ \
-        > /tmp/pvxs-CUR.json
+        capture current
+        make distclean
+        previous=$(git describe --tags --abbrev=0)
+        if [[ $(git describe --tags) == "$previous" ]]; then
+          previous=$(git describe --tags --abbrev=0 HEAD^)
+        fi
+        git checkout --detach "$previous"
+        capture previous
 
-        abicheck dump \
-        --config /tmp/abicheck.yml \
-        lib/linux-*/libpvxsIoc.so.* \
-        -I${HOME}/.cache/base-7.0/include \
-        -I${HOME}/.cache/base-7.0/include/os/Linux \
-        -I${HOME}/.cache/base-7.0/include/compiler/gcc \
-        -I include/ \
-        -H include/pvxs/iochooks.h \
-        > /tmp/pvxsIoc-CUR.json
+    - name: Compare libpvxs
+      uses: abicheck/abicheck@e7b6296f1870a751dcc6588674e6b8129cdd2685 # v0.10.0
+      with:
+        dependency-source: none
+        old-library: ${{ runner.temp }}/libpvxs-previous.json
+        new-library: ${{ runner.temp }}/libpvxs-current.json
+        fail-on-api-break: true
+        pr-comment-via: artifact
+        pr-comment-key: libpvxs
+        format: markdown
+        output-file: ${{ runner.temp }}/libpvxs.md
 
-    - name: Clean
-      run: make distclean
+    - name: Compare libpvxsIoc
+      if: ${{ !cancelled() && steps.capture.outcome == 'success' }}
+      uses: abicheck/abicheck@e7b6296f1870a751dcc6588674e6b8129cdd2685 # v0.10.0
+      with:
+        dependency-source: none
+        old-library: ${{ runner.temp }}/libpvxsIoc-previous.json
+        new-library: ${{ runner.temp }}/libpvxsIoc-current.json
+        fail-on-api-break: true
+        pr-comment-via: artifact
+        pr-comment-key: libpvxsIoc
+        format: markdown
+        output-file: ${{ runner.temp }}/libpvxsIoc.md
 
-    - name: Roll-back to previous release
-      run: |
-        # find previous tag,
-        NEW="$(git describe --tags HEAD)"
-        OLD="$(git describe --tags --abbrev=0 "$NEW")"
-        [ "$OLD" = "$NEW" ] && OLD="$(git describe --tags --abbrev=0 "$NEW"~)"
-        git reset --hard "$OLD"
-        git log -n1
-
-    - name: Build main module (again)
-      run: python .ci/cue.py build
-
-    - name: abicheck dump previous
-      run: |
-        abicheck dump \
-        --config /tmp/abicheck.yml \
-        lib/linux-*/libpvxs.so.* \
-        -I${HOME}/.cache/base-7.0/include \
-        -I${HOME}/.cache/base-7.0/include/os/Linux \
-        -I${HOME}/.cache/base-7.0/include/compiler/gcc \
-        -H include/ \
-        > /tmp/pvxs-PREV.json
-
-        abicheck dump \
-        --config /tmp/abicheck.yml \
-        lib/linux-*/libpvxsIoc.so.* \
-        -I${HOME}/.cache/base-7.0/include \
-        -I${HOME}/.cache/base-7.0/include/os/Linux \
-        -I${HOME}/.cache/base-7.0/include/compiler/gcc \
-        -I include/ \
-        -H include/pvxs/iochooks.h \
-        > /tmp/pvxsIoc-PREV.json
-
-    - name: abidump report libpvxs
-      run: abicheck compare /tmp/pvxs-PREV.json /tmp/pvxs-CUR.json
-
-    - name: abidump report libpvxsIoc
-      run: abicheck compare /tmp/pvxsIoc-PREV.json /tmp/pvxsIoc-CUR.json
+    - uses: actions/upload-artifact@v7
+      if: ${{ !cancelled() && steps.capture.outcome == 'success' }}
+      with:
+        name: abicheck-reports
+        path: ${{ runner.temp }}/libpvxs*.md
+        retention-days: 7
+        if-no-files-found: error
