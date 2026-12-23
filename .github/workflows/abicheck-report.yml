@@ -1,5 +1,4 @@
 name: ABICheck PR comments
-
 on:
   workflow_run:
     workflows: [Release artifacts]
@@ -7,15 +6,10 @@ on:
 
 # Only the trusted publisher can write comments. It never runs PR code.
 permissions: {actions: read, contents: read, pull-requests: write}
-
 jobs:
   report:
     if: github.event.workflow_run.event == 'pull_request'
-    strategy:
-      fail-fast: false
-      matrix: {library: [libpvxs, libpvxsIoc]}
-    uses: abicheck/abicheck/.github/workflows/report-pr.yml@e7b6296f1870a751dcc6588674e6b8129cdd2685 # v0.10.0
+    uses: abicheck/abicheck/.github/workflows/report-pr.yml@3b89af14b83f43a76ad0bfc38663a216ea94cf25
     with:
       expect-workflow: .github/workflows/release.yml
-      comment-key: ${{ matrix.library }}
       gate-api-break: true
